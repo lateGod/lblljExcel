@@ -1,0 +1,30 @@
+# Maven 编译产物
+target/
+*.jar
+*.war
+*.original
+
+# 数据库文件
+*.db
+*.sqlite
+
+# 前端构建产物（由 build-exe.ps1 自动复制到后端）
+backend/src/main/resources/static/
+
+# 前端依赖（frontend/.gitignore 已包含，全局兜底）
+node_modules/
+frontend/dist/
+
+# IDE 配置
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
