@@ -1,5 +1,5 @@
 # Maven 编译产物
-target/
+backend/target/
 *.jar
 *.war
 *.original
