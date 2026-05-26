@@ -17,7 +17,7 @@ import java.util.*;
 
 /**
  * Excel处理控制器
- * Sheet1格式（第2行表头）：A=序号, B=姓名, C=身份证号码, D=账号, E=金额, F=项目编号, H=项目名称
+ * Sheet1格式（第2行表头）：A=序号, B=姓名, C=身份证号码, D=账号, E=金额, F=项目编号, G=项目, H=支行
  * 输出：每人生成一张征地款领取通知书，按姓名+账号分组
  */
 @RestController
@@ -29,58 +29,125 @@ public class ExcelController {
 
     @PostMapping("/upload")
     public ResponseEntity<Resource> uploadAndProcessExcel(@RequestParam("file") MultipartFile file) throws IOException {
-        Workbook inputWorkbook = WorkbookFactory.create(file.getInputStream());
-        Sheet sheet1 = inputWorkbook.getSheetAt(0);
+        List<Map<String, Object>> dataList;
 
-        // 项目名称取自Sheet1第3行H列（H3，索引2行7列）
-        String projectName = "桂中治旱一期项目";
-        Row projectRow = sheet1.getRow(2);
-        if (projectRow != null) {
-            Cell projectCell = projectRow.getCell(7);
-            if (projectCell != null) {
-                String h3Value = getCellStringValue(projectCell).trim();
-                if (!h3Value.isEmpty()) {
-                    projectName = h3Value;
+        try (Workbook inputWorkbook = WorkbookFactory.create(file.getInputStream())) {
+            Sheet sheet1 = inputWorkbook.getSheetAt(0);
+
+            // 第2行是表头（索引1）
+            Row headerRow = sheet1.getRow(1);
+            if (headerRow == null) {
+                throw new RuntimeException("Excel格式错误：未找到表头行（第2行）");
+            }
+
+            // 读取数据行（从第3行开始，索引2），跳过合计行
+            dataList = new ArrayList<>();
+            for (int i = 2; i <= sheet1.getLastRowNum(); i++) {
+                Row row = sheet1.getRow(i);
+                if (row == null) continue;
+
+                // 判断是否是合计行（A列为"合计"）
+                Cell firstCell = row.getCell(0);
+                String firstVal = getCellStringValue(firstCell);
+                if ("合计".equals(firstVal.trim())) continue;
+
+                // 读取A~H列
+                Object name    = getCellValue(row.getCell(1)); // B: 姓名
+                Object account = getCellValue(row.getCell(3)); // D: 账号
+                Object amount  = getCellValue(row.getCell(4)); // E: 金额
+                Object projNo  = getCellValue(row.getCell(5)); // F: 项目编号
+                Object project = getCellValueWithMerge(sheet1, i, 6); // G: 项目（支持合并单元格）
+                Object branch  = getCellValueWithMerge(sheet1, i, 7); // H: 支行（支持合并单元格）
+
+                // 跳过姓名为空的行
+                if (name == null || name.toString().trim().isEmpty()) continue;
+
+                Map<String, Object> rowData = new LinkedHashMap<>();
+                rowData.put("name",    name);
+                rowData.put("account", account);
+                rowData.put("amount",  amount);
+                rowData.put("projNo",  projNo);
+                rowData.put("project", project);
+                rowData.put("branch",  branch);
+                dataList.add(rowData);
+            }
+        }
+
+        // 校验：相同姓名的支行至少填写一个，且同名所有记录支行必须一致
+        Map<String, String> nameBranchMap = new LinkedHashMap<>();
+        Set<String> allNames = new LinkedHashSet<>();
+
+        for (Map<String, Object> row : dataList) {
+            String rowName = row.get("name").toString();
+            allNames.add(rowName);
+
+            String rowBranch = row.get("branch") != null ? row.get("branch").toString().trim() : "";
+            if (!rowBranch.isEmpty()) {
+                String existing = nameBranchMap.get(rowName);
+                if (existing == null) {
+                    nameBranchMap.put(rowName, rowBranch);
+                } else if (!existing.equals(rowBranch)) {
+                    throw new RuntimeException("[" + rowName + "] 对应了多个不同的支行（\"" + rowBranch + "\" ≠ \"" + existing + "\"），请检查后重试");
                 }
             }
         }
 
-        // 第2行是表头（索引1）
-        Row headerRow = sheet1.getRow(1);
-        if (headerRow == null) {
-            inputWorkbook.close();
-            throw new RuntimeException("Excel格式错误：未找到表头行（第2行）");
+        // 检查每个姓名是否至少填写了一个支行
+        for (String name : allNames) {
+            if (!nameBranchMap.containsKey(name)) {
+                throw new RuntimeException("[" + name + "] 的支行至少需要填写一个，请填写后再试");
+            }
         }
 
-        // 读取数据行（从第3行开始，索引2），跳过合计行
-        List<Map<String, Object>> dataList = new ArrayList<>();
-        for (int i = 2; i <= sheet1.getLastRowNum(); i++) {
-            Row row = sheet1.getRow(i);
-            if (row == null) continue;
-
-            // 判断是否是合计行（A列为"合计"）
-            Cell firstCell = row.getCell(0);
-            String firstVal = getCellStringValue(firstCell);
-            if ("合计".equals(firstVal.trim())) continue;
-
-            // 读取A~F列
-            Object name    = getCellValue(row.getCell(1)); // B: 姓名
-            Object account = getCellValue(row.getCell(3)); // D: 账号
-            Object amount  = getCellValue(row.getCell(4)); // E: 金额
-            Object projNo  = getCellValue(row.getCell(5)); // F: 项目编号
-
-            // 跳过姓名为空的行
-            if (name == null || name.toString().trim().isEmpty()) continue;
-
-            Map<String, Object> rowData = new LinkedHashMap<>();
-            rowData.put("name",    name);
-            rowData.put("account", account);
-            rowData.put("amount",  amount);
-            rowData.put("projNo",  projNo);
-            dataList.add(rowData);
+        // 对没有填写支行的行，自动填入该姓名的支行
+        for (Map<String, Object> row : dataList) {
+            String rowBranch = row.get("branch") != null ? row.get("branch").toString().trim() : "";
+            if (rowBranch.isEmpty()) {
+                row.put("branch", nameBranchMap.get(row.get("name").toString()));
+            }
         }
 
-        inputWorkbook.close();
+        // 校验：至少填写一个项目名称，个人优先（个人填了以个人为准，个人没填按全局默认）
+        Map<String, String> nameProjectMap = new LinkedHashMap<>();
+        Set<String> allProjectValues = new LinkedHashSet<>();
+
+        for (Map<String, Object> row : dataList) {
+            String rowName = row.get("name").toString();
+            String rowProject = row.get("project") != null ? row.get("project").toString().trim() : "";
+            if (!rowProject.isEmpty()) {
+                allProjectValues.add(rowProject);
+                String existing = nameProjectMap.get(rowName);
+                if (existing == null) {
+                    nameProjectMap.put(rowName, rowProject);
+                } else if (!existing.equals(rowProject)) {
+                    throw new RuntimeException("[" + rowName + "] 的多条记录项目名称不一致（\"" + rowProject + "\" ≠ \"" + existing + "\"），请检查后重试");
+                }
+            }
+        }
+
+        // 至少填写一个项目名称
+        if (allProjectValues.isEmpty()) {
+            throw new RuntimeException("所有记录的项目名称都未填写，至少需要填写一个");
+        }
+
+        // 只有一种项目名称 → 作为全局默认；多种则不设默认（必须各自填写）
+        String defaultProject = (allProjectValues.size() == 1) ? allProjectValues.iterator().next() : null;
+
+        // 对没填写项目的行自动补填：个人优先 > 全局默认
+        for (Map<String, Object> row : dataList) {
+            String rowProject = row.get("project") != null ? row.get("project").toString().trim() : "";
+            if (rowProject.isEmpty()) {
+                String name = row.get("name").toString();
+                String personalProject = nameProjectMap.get(name);
+                if (personalProject != null) {
+                    row.put("project", personalProject);
+                } else if (defaultProject != null) {
+                    row.put("project", defaultProject);
+                } else {
+                    throw new RuntimeException("[" + name + "] 的项目名称未填写，且存在多个不同的项目名称，请明确填写后再试");
+                }
+            }
+        }
 
         // 按姓名+账号分组
         Map<String, List<Map<String, Object>>> groupMap = new LinkedHashMap<>();
@@ -89,17 +156,29 @@ public class ExcelController {
             groupMap.computeIfAbsent(key, k -> new ArrayList<>()).add(row);
         }
 
-        // 生成输出Excel
+        // 生成输出Excel，每人独立一个sheet页
         XSSFWorkbook outputWorkbook = new XSSFWorkbook();
-        XSSFSheet sheet3 = outputWorkbook.createSheet("Sheet3");
 
-        int currentRow = 0;
+        // 无有效数据时创建空sheet防止写入报错
+        if (groupMap.isEmpty()) {
+            outputWorkbook.createSheet("无数据");
+        }
 
         // 遍历每个分组（每人），每人一张通知书
         for (Map.Entry<String, List<Map<String, Object>>> entry : groupMap.entrySet()) {
             List<Map<String, Object>> records = entry.getValue();
             String personName = records.get(0).get("name").toString();
             String bankAccount = records.get(0).get("account") != null ? records.get(0).get("account").toString() : "";
+            String personProject = records.get(0).get("project") != null ? records.get(0).get("project").toString() : "";
+            String personBranch = records.get(0).get("branch") != null ? records.get(0).get("branch").toString() : "";
+
+            // 同一人所有记录的项目名称必须一致
+            for (Map<String, Object> r : records) {
+                String rp = r.get("project") != null ? r.get("project").toString() : "";
+                if (!personProject.equals(rp)) {
+                    throw new RuntimeException("[" + personName + "] 的多条记录项目名称不一致（\"" + rp + "\" ≠ \"" + personProject + "\"），请检查后重试");
+                }
+            }
 
             // 计算该人总金额
             double total = 0;
@@ -109,23 +188,25 @@ public class ExcelController {
                 }
             }
 
+            // 每人独立一个sheet，sheet名用姓名（处理重名和非法字符）
+            String sheetName = sanitizeSheetName(personName);
+            if (outputWorkbook.getSheet(sheetName) != null) {
+                int counter = 1;
+                String baseName = sheetName.length() > 28 ? sheetName.substring(0, 28) : sheetName;
+                sheetName = baseName + "_" + counter;
+                while (outputWorkbook.getSheet(sheetName) != null) {
+                    counter++;
+                    sheetName = baseName + "_" + counter;
+                }
+            }
+
+            XSSFSheet personSheet = outputWorkbook.createSheet(sheetName);
+            setColumnWidth(personSheet);
+
             // 写入一张通知书
-            int rowsWritten = writeNoticeSheet(outputWorkbook, sheet3, currentRow, projectName,
-                    personName, bankAccount, records, total);
-
-            currentRow += rowsWritten + 3; // +3行空行间隔
+            writeNoticeSheet(outputWorkbook, personSheet, 0, personProject,
+                    personName, bankAccount, personBranch, records, total);
         }
-
-        // 按截图比例设置固定列宽
-        sheet3.setColumnWidth(0, 8 * 256);   // A: 序号
-        sheet3.setColumnWidth(1, 5 * 256);   // B
-        sheet3.setColumnWidth(2, 5 * 256);   // C
-        sheet3.setColumnWidth(3, 5 * 256);   // D
-        sheet3.setColumnWidth(4, 5 * 256);   // E
-        sheet3.setColumnWidth(5, 5 * 256);   // F
-        sheet3.setColumnWidth(6, 8 * 256);   // G: 金额
-        sheet3.setColumnWidth(7, 8 * 256);   // H
-        sheet3.setColumnWidth(8, 38 * 256);  // I: 备注
 
         ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
         outputWorkbook.write(outputStream);
@@ -149,13 +230,12 @@ public class ExcelController {
      *   行(4+detailRows): 合计 (B~F合并="合计：", G~H合并=合计金额)
      *   行(4+detailRows+1): 汇总说明 (A~I合并="以上征地款 共X笔,金额X.XX 元已存入您账户 账号")
      */
-    private int writeNoticeSheet(XSSFWorkbook wb, XSSFSheet sheet, int startRow,
+    private void writeNoticeSheet(XSSFWorkbook wb, XSSFSheet sheet, int startRow,
                                   String projectName, String name, String bankAccount,
-                                  List<Map<String, Object>> records, double total) {
+                                  String branch, List<Map<String, Object>> records, double total) {
 
         // 数据行数 = max(实际记录数, 最少5行)
         int detailRows = Math.max(records.size(), MIN_DETAIL_ROWS);
-        int totalRows = 4 + detailRows + 2; // 标题1 + 项目名1 + 姓名1 + 表头1 + 数据行 + 合计1 + 汇总1
 
         // ===== 样式（仅标题加粗）=====
         CellStyle titleStyle = createStyle(wb, true, 14, HorizontalAlignment.CENTER, true);
@@ -259,7 +339,9 @@ public class ExcelController {
         int dataStartRow = startRow + 4;
         int dataEndRow = startRow + 4 + detailRows - 1;
         Cell remarkCell = sheet.getRow(dataStartRow).getCell(8);
-        remarkCell.setCellValue("请您本人持入账通知书、银行卡（折）和身份证到来宾农商行凤凰支行办理支取手续。");
+        remarkCell.setCellValue("请您本人持入账通知书、银行卡（折）和身份证到来宾农商行"
+                + (branch != null && !branch.trim().isEmpty() ? branch : "（未知支行）")
+                + "办理支取手续。");
         remarkCell.setCellStyle(summaryStyle);
         if (detailRows > 1) {
             mergeRegion(sheet, dataStartRow, dataEndRow, 8, 8);
@@ -290,8 +372,13 @@ public class ExcelController {
         sumRow.setCellValue(summary);
         sumRow.setCellStyle(summaryStyle);
         mergeRegion(sheet, summaryRowIndex, summaryRowIndex, 0, 8);
+    }
 
-        return totalRows;
+    @ExceptionHandler({RuntimeException.class, IOException.class})
+    public ResponseEntity<Map<String, Object>> handleException(Exception ex) {
+        Map<String, Object> error = new HashMap<>();
+        error.put("error", ex.getMessage());
+        return ResponseEntity.badRequest().body(error);
     }
 
     @PostMapping("/preview")
@@ -299,7 +386,7 @@ public class ExcelController {
         Workbook inputWorkbook = WorkbookFactory.create(file.getInputStream());
         Sheet sheet1 = inputWorkbook.getSheetAt(0);
 
-        List<String> headers = Arrays.asList("序号", "姓名", "身份证号码", "账号", "金额", "项目编号");
+        List<String> headers = Arrays.asList("序号", "姓名", "身份证号码", "账号", "金额", "项目编号", "项目", "支行");
 
         List<Map<String, Object>> dataList = new ArrayList<>();
         for (int i = 2; i <= sheet1.getLastRowNum(); i++) {
@@ -320,6 +407,8 @@ public class ExcelController {
             rowData.put("账号",      getCellValue(row.getCell(3)));
             rowData.put("金额",      getCellValue(row.getCell(4)));
             rowData.put("项目编号",  getCellValue(row.getCell(5)));
+            rowData.put("项目",      getCellValueWithMerge(sheet1, i, 6));
+            rowData.put("支行",      getCellValueWithMerge(sheet1, i, 7));
             dataList.add(rowData);
         }
 
@@ -403,5 +492,62 @@ public class ExcelController {
             case FORMULA: return cell.getCellFormula();
             default:      return "";
         }
+    }
+
+    /**
+     * 设置sheet列宽
+     */
+    private void setColumnWidth(XSSFSheet sheet) {
+        sheet.setColumnWidth(0, 8 * 256);   // A: 序号
+        sheet.setColumnWidth(1, 5 * 256);   // B
+        sheet.setColumnWidth(2, 5 * 256);   // C
+        sheet.setColumnWidth(3, 5 * 256);   // D
+        sheet.setColumnWidth(4, 5 * 256);   // E
+        sheet.setColumnWidth(5, 5 * 256);   // F
+        sheet.setColumnWidth(6, 8 * 256);   // G: 金额
+        sheet.setColumnWidth(7, 8 * 256);   // H
+        sheet.setColumnWidth(8, 38 * 256);  // I: 备注
+    }
+
+    /**
+     * 清理sheet名称（Excel限制：最多31字符，不能包含\ / ? * [ ] :）
+     */
+    private String sanitizeSheetName(String name) {
+        String sanitized = name.replaceAll("[\\\\/*?:\\[\\]]", "_");
+        if (sanitized.length() > 31) {
+            sanitized = sanitized.substring(0, 31);
+        }
+        return sanitized;
+    }
+
+    /**
+     * 读取单元格值（支持合并单元格）。
+     * 若当前单元格在合并区域内但不是首单元格，则返回合并区域首单元格的值。
+     */
+    private Object getCellValueWithMerge(Sheet sheet, int rowNum, int colNum) {
+        Row row = sheet.getRow(rowNum);
+        Cell cell = row != null ? row.getCell(colNum) : null;
+
+        // 直接有值则返回
+        if (cell != null) {
+            Object val = getCellValue(cell);
+            if (val != null && !val.toString().trim().isEmpty()) {
+                return val;
+            }
+        }
+
+        // 检查是否在合并区域内，若是则取首单元格的值
+        for (int i = 0; i < sheet.getNumMergedRegions(); i++) {
+            CellRangeAddress region = sheet.getMergedRegion(i);
+            if (region.isInRange(rowNum, colNum)) {
+                Row firstRow = sheet.getRow(region.getFirstRow());
+                if (firstRow != null) {
+                    Cell firstCell = firstRow.getCell(region.getFirstColumn());
+                    return getCellValue(firstCell);
+                }
+            }
+        }
+
+        return getCellValue(cell);
     }
 }

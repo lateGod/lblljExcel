@@ -19,7 +19,7 @@
         />
         <div v-if="!selectedFile" class="upload-placeholder" @click="triggerFileSelect">
           <p>点击选择或拖拽Excel文件到此处</p>
-          <p class="hint">支持 .xlsx, .xls 格式 | Sheet1第2行为表头(序号/姓名/身份证/账号/金额/项目编号)</p>
+          <p class="hint">支持 .xlsx, .xls 格式 | Sheet1第2行为表头(序号/姓名/身份证/账号/金额/项目编号/项目/支行)</p>
         </div>
         <div v-else class="file-info">
           <p class="file-name">{{ selectedFile.name }}</p>
